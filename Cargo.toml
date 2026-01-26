@@ -1,0 +1,27 @@
+[package]
+name = "chemistry-fuyeor-net"
+version = "0.1.0"
+edition = "2021"
+description = "A high-performance chemistry toolkit to render SMILES strings into SVG."
+license = "MIT"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.5", features = ["trace"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# C++ Bridge
+cxx = "1.0"
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+
+# Error Handling
+thiserror = "1.0"
+
+[build-dependencies]
+cxx-build = "1.0"

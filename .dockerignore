@@ -1,0 +1,22 @@
+# Ignore build artifacts
+/target
+
+# Ignore Git version control files
+.git
+.gitignore
+
+# Ignore local environment variable files
+.env
+.env.*
+
+# Ignore IDE configuration
+.vscode
+.idea
+
+# Ignore system files
+Thumbs.db
+.DS_Store
+
+# Ignore Docker related files
+docker-compose*.yml
+README.md
