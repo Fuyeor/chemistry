@@ -15,6 +15,7 @@ use tracing::info;
 pub struct DepictQuery {
     pub smiles: Option<String>,
     pub name: Option<String>,
+    pub color: Option<String>,
 }
 
 // The core function for handling /chemistry GET requests
@@ -42,7 +43,7 @@ pub async fn get_chemistry(
     };
 
     // Use the function we encapsulated in renderer.rs
-    let svg_data = renderer::render_smiles(&target_smiles)?;
+    let svg_data = renderer::render_smiles(&target_smiles, params.color.as_deref())?;
 
     // Set the HTTP response headers to tell the browser that this is an SVG image
     let mut headers = HeaderMap::new();

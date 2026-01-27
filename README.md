@@ -16,6 +16,7 @@ Renders a SMILES string as a chemical structure image.
 | :-------- | :----- | :------- | :----------------------------------------------------------- |
 | `smiles`  | string | Conditional | A valid SMILES or Reaction SMILES string. |
 | `name`    | string | Conditional | A case-insensitive **English common name** (e.g., `"aspirin"`, `"ethanol"`). |
+| `color`   | string | Optional | Override the stroke/atom color. Format: **Hex** (e.g., `ff0000`, `#00ff00`). Default is black. |
 
 ### Example Renders
 

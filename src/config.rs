@@ -25,7 +25,7 @@ impl Config {
                 .expect("CHEM_PORT must be a number"),
 
             // Cache directory, set to None if not specified.
-            cache_dir: env::var("CHEM_CACHE_DIR").ok(),
+            cache_dir: env::var("CHEM_CACHE_DIR").ok().filter(|s| !s.is_empty()),
         };
 
         // Set global configuration
