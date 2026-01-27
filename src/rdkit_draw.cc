@@ -6,7 +6,7 @@
 #include <GraphMol/MolDraw2D/MolDraw2DSVG.h>
 #include <GraphMol/SmilesParse/SmilesParse.h>
 
-// Include the header files related to reactivity
+// Include the header files related to reaction
 #include <GraphMol/ChemReactions/Reaction.h>
 #include <GraphMol/ChemReactions/ReactionParser.h>
 

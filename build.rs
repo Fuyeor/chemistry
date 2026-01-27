@@ -1,4 +1,4 @@
-// src/build.rs
+// build.rs
 
 fn main() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
