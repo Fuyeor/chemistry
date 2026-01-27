@@ -59,4 +59,23 @@ rust::String get_rxn_svg(const rust::String &smiles, int width, int height) {
     return rust::String(drawer.getDrawingText());
 }
 
+// Get Canonical SMILES
+rust::String get_canonical_smiles(const rust::String &smiles) {
+    std::string cpp_smiles(smiles.data(), smiles.size());
+
+    // Parsing SMILES
+    std::unique_ptr<RDKit::ROMol> mol(RDKit::SmilesToMol(cpp_smiles));
+
+    // If parsing fails, return the original value as is
+    // allowing the upper layer to handle the error.
+    if (!mol) {
+        return smiles;
+    }
+
+    // Convert back to canonical SMILES
+    std::string canonical_smiles = RDKit::MolToSmiles(*mol, true);
+
+    return rust::String(canonical_smiles);
+}
+
 }  // namespace chemistry
