@@ -53,6 +53,8 @@ RUN apt-get update && apt-get install -y \
     libboost-iostreams1.74.0 \
     libboost-system1.74.0 \
     libboost-regex1.74.0 \
+    libfreetype6 \
+    libpixman-1-0 \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
