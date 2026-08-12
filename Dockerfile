@@ -62,11 +62,11 @@ RUN apt-get update && apt-get install -y \
 COPY --from=builder /opt/rdkit/build/lib/*.so* /usr/local/lib/
 
 # Copy the compiled program
-COPY --from=builder /app/target/release/chemistry-fuyeor-net /usr/local/bin/
+COPY --from=builder /app/target/release/chemistry /usr/local/bin/
 
 # Set the dynamic link path
 ENV LD_LIBRARY_PATH=/usr/local/lib
 
 # Start app
 EXPOSE 30001
-CMD ["chemistry-fuyeor-net"]
+CMD ["chemistry"]

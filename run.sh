@@ -11,4 +11,4 @@ export LD_LIBRARY_PATH=$RDKIT_DIR/build/lib:$LD_LIBRARY_PATH
 echo "Running with RDKit libs from: $RDKIT_DIR/build/lib"
 
 # 4. Start
-./target/debug/chemistry-fuyeor-net
+./target/debug/chemistry

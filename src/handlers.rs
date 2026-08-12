@@ -1,21 +1,28 @@
 // src/handlers.rs
-
 use crate::{error::AppError, renderer};
 use axum::{
     extract::Query,
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use tracing::info;
+
+// configuration from URL
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenderConfig {
+    pub color: Option<HashMap<String, String>>,
+}
 
 // Define the structure for the URL query parameters
 #[derive(Debug, Deserialize)]
 pub struct DepictQuery {
     pub smiles: Option<String>,
     pub name: Option<String>,
-    pub color: Option<String>,
+    pub config: Option<String>,
 }
 
 // The core function for handling /chemistry GET requests
@@ -26,24 +33,31 @@ pub async fn get_chemistry(
     let target_smiles = match (params.smiles, params.name) {
         // User sent SMILES
         (Some(s), None) => s,
-        (None, Some(n)) => {
-            // User provided name ->  call PubChem to convert it
-            fetch_smiles_from_pubchem(&n).await?
-        }
+        // User provided name ->  call PubChem to convert it
+        (None, Some(n)) => fetch_smiles_from_pubchem(&n).await?,
         (Some(_), Some(_)) => {
             return Err(AppError::InvalidInput(
-                "Cannot provide both 'smiles' and 'name'".to_string(),
-            ))
+                "Cannot provide both 'smiles' and 'name'".into(),
+            ));
         }
         (None, None) => {
             return Err(AppError::InvalidInput(
-                "Must provide either 'smiles' or 'name'".to_string(),
-            ))
+                "Must provide either 'smiles' or 'name'".into(),
+            ));
         }
     };
 
+    // parse JSON configuration
+    let parsed_config = match params.config {
+        Some(json_str) => Some(
+            serde_json::from_str::<RenderConfig>(&json_str)
+                .map_err(|_| AppError::InvalidInput("Invalid JSON config format".into()))?,
+        ),
+        None => None,
+    };
+
     // Use the function we encapsulated in renderer.rs
-    let svg_data = renderer::render_smiles(&target_smiles, params.color.as_deref())?;
+    let svg_data = renderer::render_smiles(&target_smiles, parsed_config)?;
 
     // Set the HTTP response headers to tell the browser that this is an SVG image
     let mut headers = HeaderMap::new();

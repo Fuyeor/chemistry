@@ -1,8 +1,8 @@
 // src/renderer.rs
-
-use crate::{config::Config, error::AppError};
+use crate::{config::Config, cpk::apply_cpk_variables, error::AppError, handlers::RenderConfig};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
+use svag::minify;
 
 // Define FFI bridge
 #[cxx::bridge(namespace = "chemistry")]
@@ -20,12 +20,12 @@ mod ffi {
 }
 
 // Public Rust function
-pub fn render_smiles(smiles: &str, target_color: Option<&str>) -> Result<String, AppError> {
+pub fn render_smiles(smiles: &str, config: Option<RenderConfig>) -> Result<String, AppError> {
     // Get global configuration
-    let config = Config::global();
+    let global_config = Config::global();
 
     // Normalization is only calculated when caching is enabled
-    let raw_svg_data = if let Some(cache_dir) = &config.cache_dir {
+    let raw_svg_data = if let Some(cache_dir) = &global_config.cache_dir {
         // Obtaining Canonical SMILES
         let canonical_smiles = if smiles.contains(">>") {
             // There is currently no widely accepted standardized method for reactive SMILES
@@ -50,39 +50,42 @@ pub fn render_smiles(smiles: &str, target_color: Option<&str>) -> Result<String,
                 data
             } else {
                 // Read failed (rare), recalculate
-                let data = render_core(&canonical_smiles)?;
+                let data = generate(&canonical_smiles)?;
                 fs::write(&cache_path, &data).ok(); // Fix cache
                 data
             }
         } else {
             // Missed, recalculate
-            let data = render_core(&canonical_smiles)?;
+            let data = generate(&canonical_smiles)?;
             fs::write(&cache_path, &data).ok();
             data
         }
     } else {
         // Disable caching mode
-        render_core(smiles)?
+        generate(smiles)?
     };
 
-    // Post-processing: Change color (only in memory, does not affect caching)
-    if let Some(color) = target_color {
-        // Simple preprocessing: ensure # is present
-        let color_str = if color.starts_with('#') {
-            color.to_string()
-        } else {
-            format!("#{}", color)
-        };
-
-        // RDKit uses hex's #000000 by default
-        // Note: This will change both the atomic colors and bond colors, which is usually what users want
-        // No validation yet, because it only affects the front-end display
-        let colored_svg = raw_svg_data.replace("#000000", &color_str);
-
-        return Ok(colored_svg);
+    // Response-time processing:
+    // If config exists, inject <style> overridden variables.
+    if let Some(cfg) = config {
+        if let Some(colors) = cfg.color {
+            let mut style_vars = String::new();
+            for (atom, hex) in colors {
+                let safe_hex = if hex.starts_with('#') {
+                    hex
+                } else {
+                    format!("={}", hex).replace('=', "#")
+                };
+                // Convert to lowercase to match variables such as --smiles-o / --smiles-c
+                style_vars.push_str(&format!("--smiles-{}: {}; ", atom.to_lowercase(), safe_hex));
+            }
+            if !style_vars.is_empty() {
+                let inject_style = format!("<style>:root {{ {} }}</style>", style_vars);
+                return Ok(raw_svg_data.replacen('>', &format!(">{}", inject_style), 1));
+            }
+        }
     }
 
-    // If no color is specified, return the original color
     Ok(raw_svg_data)
 }
 
@@ -101,10 +104,10 @@ fn get_cache_path(base_dir: &str, smiles: &str) -> PathBuf {
 }
 
 // Calls the C++ core rendering
-fn render_core(smiles: &str) -> Result<String, AppError> {
+fn generate(smiles: &str) -> Result<String, AppError> {
     let is_reaction = smiles.contains(">>");
 
-    let result = if is_reaction {
+    let raw_result = if is_reaction {
         // Reactions are usually quite long, so we give them a wider canvas.
         // A slightly higher canvas is fine, SVG will scale.
         ffi::get_rxn_svg(&smiles.to_string(), 800, 300)
@@ -113,7 +116,7 @@ fn render_core(smiles: &str) -> Result<String, AppError> {
         ffi::get_svg(&smiles.to_string(), 400, 400)
     };
 
-    result.map_err(|e| {
+    let raw_svg = raw_result.map_err(|e| {
         // Unified error handling
         if e.what().contains("SMILES") || e.what().contains("Reaction") {
             AppError::SmilesParsingError
@@ -121,5 +124,30 @@ fn render_core(smiles: &str) -> Result<String, AppError> {
             tracing::error!("RDKit Internal Error: {}", e.what());
             AppError::RenderingError
         }
-    })
+    })?;
+
+    // Extract `<svg`` node
+    let svg_start = raw_svg.find("<svg").unwrap_or(0);
+    let mut clean_svg = raw_svg[svg_start..].to_string();
+
+    // Clear unused namespaces and deprecated attributes
+    clean_svg = clean_svg
+        .replace("xmlns:rdkit='http://www.rdkit.org/xml'", "")
+        .replace("xml:space='preserve'", "")
+        .replace("version='1.1'", "")
+        .replace("baseProfile='full'", "")
+        .replace("fill-rule:evenodd;", "")
+        .replace("fill:none;", "")
+        .replace("stroke-linecap:butt;", "")
+        .replace("stroke-linejoin:miter;", "")
+        .replace("stroke-opacity:1", "")
+        .replace(".0px", "");
+
+    // Inject CPK dynamic CSS variables
+    clean_svg = apply_cpk_variables(&clean_svg);
+
+    // Compress SVG
+    let final_svg = minify(&clean_svg).unwrap_or(clean_svg);
+
+    Ok(final_svg)
 }

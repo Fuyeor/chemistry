@@ -1,16 +1,19 @@
 // src/main.rs
-
 #![warn(clippy::all)]
 
 mod config;
+mod cpk;
 mod error;
 mod handlers;
 mod renderer;
 
 use crate::config::Config;
-use axum::{routing::get, Router};
+use axum::{Router, http::Method, routing::get};
 use std::net::SocketAddr;
-use tower_http::trace::TraceLayer;
+use tower_http::{
+    cors::{Any, CorsLayer},
+    trace::TraceLayer,
+};
 use tracing::info;
 
 #[tokio::main]
@@ -24,10 +27,16 @@ async fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
+    let cors = CorsLayer::new()
+        .allow_methods([Method::GET])
+        .allow_origin(Any);
+
     // Build routes
     let app = Router::new()
         .route("/v1/depict", get(handlers::get_chemistry))
-        .layer(TraceLayer::new_for_http()); // Add HTTP request logging traces
+        // Add HTTP request logging traces
+        .layer(TraceLayer::new_for_http())
+        .layer(cors);
 
     // Bind port
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
