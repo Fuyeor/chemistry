@@ -37,6 +37,7 @@ thiserror = "1.0"
 
 # Tools
 svag = "0.1.2"
+regex = "1.13.1"
 
 [build-dependencies]
 cxx-build = "1.0"

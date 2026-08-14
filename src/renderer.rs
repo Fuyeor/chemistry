@@ -1,7 +1,8 @@
 // src/renderer.rs
 use crate::{config::Config, cpk::apply_cpk_variables, error::AppError, handlers::RenderConfig};
+use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::LazyLock};
 use svag::minify;
 
 // Define FFI bridge
@@ -18,6 +19,17 @@ mod ffi {
         fn get_canonical_smiles(smiles: &String) -> Result<String>;
     }
 }
+
+const DIMENSION: i32 = 400;
+const CACHE_SCHEMA_VERSION: &str = "v2";
+
+static RE_RECT_BG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<rect[^>]*>\s*</rect>"#).unwrap());
+static RE_PATH_D: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"d=['"]([^'"]+)['"]"#).unwrap());
+static RE_VIEWBOX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"viewBox=['"][^'"]+['"]"#).unwrap());
+static RE_STROKE_WIDTH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"stroke-width\s*:\s*([^;"]+)"#).unwrap());
 
 // Public Rust function
 pub fn render_smiles(smiles: &str, config: Option<RenderConfig>) -> Result<String, AppError> {
@@ -92,6 +104,8 @@ pub fn render_smiles(smiles: &str, config: Option<RenderConfig>) -> Result<Strin
 // Calculate the cache file path based on SMILES
 fn get_cache_path(base_dir: &str, smiles: &str) -> PathBuf {
     let mut hasher = Sha256::new();
+    hasher.update(CACHE_SCHEMA_VERSION.as_bytes());
+    hasher.update([0]);
     hasher.update(smiles.as_bytes());
     let hash = hasher.finalize();
     let hex_hash = hex::encode(hash);
@@ -110,10 +124,10 @@ fn generate(smiles: &str) -> Result<String, AppError> {
     let raw_result = if is_reaction {
         // Reactions are usually quite long, so we give them a wider canvas.
         // A slightly higher canvas is fine, SVG will scale.
-        ffi::get_rxn_svg(&smiles.to_string(), 800, 300)
+        ffi::get_rxn_svg(&smiles.to_string(), DIMENSION, DIMENSION)
     } else {
         // Use a square canvas for ordinary molecules.
-        ffi::get_svg(&smiles.to_string(), 400, 400)
+        ffi::get_svg(&smiles.to_string(), DIMENSION, DIMENSION)
     };
 
     let raw_svg = raw_result.map_err(|e| {
@@ -130,6 +144,35 @@ fn generate(smiles: &str) -> Result<String, AppError> {
     let svg_start = raw_svg.find("<svg").unwrap_or(0);
     let mut clean_svg = raw_svg[svg_start..].to_string();
 
+    // Remove full-screen background <rect> node
+    clean_svg = RE_RECT_BG.replace(&clean_svg, "").to_string();
+
+    // Keep the tight viewBox for compact inline embedding. Reaction strokes
+    // are marked non-scaling so the compact viewBox does not make them thicker.
+    clean_svg = apply_viewbox(&clean_svg);
+    if is_reaction {
+        clean_svg = apply_non_scaling_strokes(&clean_svg);
+    }
+
+    // Attach the background CSS variable directly to the root node of the <svg> tag
+    clean_svg = clean_svg.replacen(
+        "<svg",
+        "<svg style=\"background-color: var(--smiles-bg, transparent);\"",
+        1,
+    );
+
+    // Remove hard-coded width/height attributes to make the SVG purely vector-responsive.
+    let dim_str = DIMENSION.to_string();
+    clean_svg = clean_svg
+        .replace(&format!("width='{}px'", dim_str), "")
+        .replace(&format!("height='{}px'", dim_str), "")
+        .replace(&format!("width=\"{}px\"", dim_str), "")
+        .replace(&format!("height=\"{}px\"", dim_str), "")
+        .replace(&format!("width='{}'", dim_str), "")
+        .replace(&format!("height='{}'", dim_str), "")
+        .replace(&format!("width=\"{}\"", dim_str), "")
+        .replace(&format!("height=\"{}\"", dim_str), "");
+
     // Clear unused namespaces and deprecated attributes
     clean_svg = clean_svg
         .replace("xmlns:rdkit='http://www.rdkit.org/xml'", "")
@@ -137,7 +180,9 @@ fn generate(smiles: &str) -> Result<String, AppError> {
         .replace("version='1.1'", "")
         .replace("baseProfile='full'", "")
         .replace("fill-rule:evenodd;", "")
-        .replace("fill:none;", "")
+        // In the SVG 1.1/2.0 specification, any `<path>` element without an explicitly specified `fill` attribute
+        // will have a default initial value that is black (#000000), so keep it none
+        // .replace("fill:none;", "")
         .replace("stroke-linecap:butt;", "")
         .replace("stroke-linejoin:miter;", "")
         .replace("stroke-opacity:1", "")
@@ -150,4 +195,75 @@ fn generate(smiles: &str) -> Result<String, AppError> {
     let final_svg = minify(&clean_svg).unwrap_or(clean_svg);
 
     Ok(final_svg)
+}
+
+// Apply tight cropping so both molecules and reactions remain compact when embedded.
+fn apply_viewbox(svg: &str) -> String {
+    let tight_viewbox = calculate_tight_viewbox(svg);
+    RE_VIEWBOX.replace(svg, tight_viewbox.as_str()).to_string()
+}
+
+// Keep reaction stroke widths stable when a compact viewBox scales the SVG.
+fn apply_non_scaling_strokes(svg: &str) -> String {
+    RE_STROKE_WIDTH
+        .replace_all(svg, "stroke-width:$1;vector-effect:non-scaling-stroke")
+        .into_owned()
+}
+
+// Calculate the SVG tight bounding box and return a precise viewBox attribute.
+fn calculate_tight_viewbox(svg: &str) -> String {
+    let mut min_x = 400.0f64;
+    let mut min_y = 400.0f64;
+    let mut max_x = 0.0f64;
+    let mut max_y = 0.0f64;
+    let mut found = false;
+
+    // Extract the extreme coordinates of the d attribute of all paths
+    for cap in RE_PATH_D.captures_iter(svg) {
+        let path_d = &cap[1];
+        let clean_d = path_d.replace(',', " ");
+        let mut is_x = true;
+
+        for token in clean_d.split_whitespace() {
+            // Skip single-letter SVG instructions (M, L, Q, C, etc.)
+            if token.len() == 1 && token.chars().next().map_or(false, |c| c.is_alphabetic()) {
+                continue;
+            }
+
+            if let Ok(val) = token.parse::<f64>() {
+                if (0.0..=400.0).contains(&val) {
+                    found = true;
+                    if is_x {
+                        if val < min_x {
+                            min_x = val;
+                        }
+                        if val > max_x {
+                            max_x = val;
+                        }
+                    } else {
+                        if val < min_y {
+                            min_y = val;
+                        }
+                        if val > max_y {
+                            max_y = val;
+                        }
+                    }
+                    is_x = !is_x;
+                }
+            }
+        }
+    }
+
+    if !found {
+        return "viewBox=\"0 0 400 400\"".to_string();
+    }
+
+    // Add 6px safe padding margin
+    let pad = 6.0;
+    let x0 = (min_x - pad).max(0.0);
+    let y0 = (min_y - pad).max(0.0);
+    let w = (max_x + pad - x0).min(400.0);
+    let h = (max_y + pad - y0).min(400.0);
+
+    format!("viewBox=\"{:.1} {:.1} {:.1} {:.1}\"", x0, y0, w, h)
 }
