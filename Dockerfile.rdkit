@@ -1,75 +1,18 @@
-# ==========================================
-# Stage 1: The Builder - Ubuntu based (Matched to RDKit)
-# ==========================================
-
-# Ensure system library versions and RDKit are perfectly matched using Ubuntu 22.04
-FROM ubuntu:22.04 AS builder
-
-# Avoid interactive prompts during apt installation
-ENV DEBIAN_FRONTEND=noninteractive
-
-# Install build tools, Rust dependencies, and Boost 1.74
-RUN apt-get update && apt-get install -y \
-    curl \
-    wget \
-    tar \
-    build-essential \
-    pkg-config \
-    libssl-dev \
-    libboost-all-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# Manually install Rust
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-# Add cargo to PATH
-ENV PATH="/root/.cargo/bin:${PATH}"
-
-# Download and extract RDKit
-WORKDIR /opt
-ARG RDKIT_URL="https://github.com/Fuyeor/rdkit/releases/download/v2026.03.5/rdkit_2026_03_5_ubuntu_22_04_amd64.tar.gz"
-RUN wget -q -O rdkit.tar.gz ${RDKIT_URL} && \
-    mkdir rdkit && \
-    tar -xzf rdkit.tar.gz -C rdkit --strip-components=1 && \
-    rm rdkit.tar.gz
-
-# Set environment variables
-ENV RDKIT_DIR=/opt/rdkit
-ENV LD_LIBRARY_PATH=/opt/rdkit/build/lib
-
-# Compile the project
-WORKDIR /app
-COPY . .
-RUN cargo build --release
-
-# ==========================================
-# Stage 2: The Runtime
-# ==========================================
+# syntax=docker/dockerfile:1
 
 FROM ubuntu:22.04
 
-# Install the required Boost libraries for runtime
-RUN apt-get update && apt-get install -y \
-    libboost-serialization1.74.0 \
-    libboost-iostreams1.74.0 \
-    libboost-system1.74.0 \
-    libboost-regex1.74.0 \
-    libbz2-1.0 \
-    liblzma5 \
-    libzstd1 \
-    libfreetype6 \
-    libpixman-1-0 \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+ARG RDKit_VERSION=2026.03.5
+ARG BOOST_VERSION=1.81.0
 
-# Copy the RDKit library
-COPY --from=builder /opt/rdkit/build/lib/*.so* /usr/local/lib/
+LABEL org.opencontainers.image.title="RDKit prebuilt for chemistry" \
+      org.opencontainers.image.description="C++ RDKit shared libraries and headers used by the chemistry service" \
+      org.opencontainers.image.source="https://github.com/Fuyeor/chemistry" \
+      org.opencontainers.image.licenses="BSD-3-Clause" \
+      org.opencontainers.image.version="${RDKit_VERSION}" \
+      org.fuyeor.rdkit.boost-version="${BOOST_VERSION}"
 
-# Copy the compiled program
-COPY --from=builder /app/target/release/chemistry /usr/local/bin/
+COPY opt/rdkit /opt/rdkit
 
-# Set the dynamic link path
-ENV LD_LIBRARY_PATH=/usr/local/lib
-
-# Start app
-EXPOSE 30001
-CMD ["chemistry"]
+ENV RDKIT_DIR=/opt/rdkit \
+    LD_LIBRARY_PATH=/opt/rdkit/build/lib

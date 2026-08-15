@@ -113,3 +113,46 @@ For detailed information, please refer to the [API Documentation](https://refere
 This project is licensed under the [MIT License](./LICENSE).
 
 It utilizes [RDKit](https://www.rdkit.org), an open-source cheminformatics library licensed under the [BSD 3-Clause License](https://github.com/rdkit/rdkit/blob/master/license.txt).
+
+## Release and Docker distribution
+
+This repository has two independent publication paths. A normal push to `main` builds and pushes the backend image to the public GitHub Container Registry. The stable deployment image is `ghcr.io/fuyeor/chemistry:latest`; every build also receives an immutable commit tag such as `ghcr.io/fuyeor/chemistry:sha-<commit>` for rollback.
+
+RDKit is released separately because its prebuilt toolchain changes much less frequently than the backend. Pushing a tag named `rdkit-vX.Y.Z` builds the RDKit C++ prebuild once, publishes the corresponding public OCI image `ghcr.io/fuyeor/chemistry-rdkit:X.Y.Z`, and creates a GitHub Release with the archive, manifest, and SHA-256 checksum. The RDKit release tag is intentionally separate from backend application versions.
+
+### Deploy the backend image
+
+```bash
+docker pull ghcr.io/fuyeor/chemistry:latest
+docker run --rm -p 30001:30001 ghcr.io/fuyeor/chemistry:latest
+```
+
+For a reproducible deployment, replace `latest` with the `sha-<commit>` tag printed by the GitHub Actions run. The backend Dockerfile pins the RDKit OCI image by version and digest. Updating RDKit is therefore a deliberate main-branch change after the corresponding `rdkit-vX.Y.Z` release has passed its archive and image checks.
+
+### Download the RDKit prebuild for local development
+
+For example, the Ubuntu 22.04 x86_64 prebuild for RDKit `2026.03.5` is downloaded from the chemistry Release asset below:
+
+```bash
+curl --fail --location --remote-name \
+  https://github.com/Fuyeor/chemistry/releases/download/rdkit-v2026.03.5/rdkit_2026_03_5_ubuntu_22_04_amd64.tar.gz
+curl --fail --location --remote-name \
+  https://github.com/Fuyeor/chemistry/releases/download/rdkit-v2026.03.5/rdkit_2026_03_5_sha256.txt
+sha256sum --check rdkit_2026_03_5_sha256.txt
+mkdir -p "$HOME/rdkit"
+tar -xzf rdkit_2026_03_5_ubuntu_22_04_amd64.tar.gz \
+  --strip-components=1 -C "$HOME/rdkit"
+```
+
+The extracted tree keeps the `Code/` and `build/lib/` layout expected by `build.rs` and `run.sh`. Local builds can then use `RDKIT_DIR="$HOME/rdkit"` and `LD_LIBRARY_PATH="$HOME/rdkit/build/lib"`.
+
+### Publish a new RDKit version
+
+Build and publish a new RDKit version only after the upstream release is available and the local build has been verified. The tag must use the exact form `rdkit-vX.Y.Z`, for example:
+
+```bash
+git tag -a rdkit-v2026.03.5 -m "chore: Release RDKit 2026.03.5 prebuild"
+git push origin rdkit-v2026.03.5
+```
+
+The tag workflow refuses to replace an existing Release. This keeps the archive, checksum, OCI image tag, and source commit immutable in practice. After the workflow succeeds, update the RDKit version and digest in `Dockerfile.backend` in a normal `main` commit, then let the backend workflow publish a new chemistry image.

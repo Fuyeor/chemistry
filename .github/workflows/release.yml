@@ -1,32 +1,45 @@
-name: Build and publish RDKit prebuilt artifact
+name: Build and publish RDKit prebuild
 
 on:
   push:
     tags:
-      - "v*.*.*"
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Upstream RDKit version, for example 2026.03.5"
-        required: true
-        default: "2026.03.5"
-        type: string
+      - "rdkit-v*.*.*"
 
 permissions:
   contents: write
+  packages: write
+  attestations: write
+  id-token: write
+
+concurrency:
+  group: rdkit-release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 env:
+  REGISTRY: ghcr.io
+  RDKit_IMAGE: ghcr.io/fuyeor/chemistry-rdkit
   BOOST_VERSION: "1.81.0"
   CMAKE_BUILD_PARALLEL_LEVEL: "2"
 
 jobs:
-  build-and-release:
+  build-and-publish:
     runs-on: ubuntu-22.04
+
     steps:
-      - name: Check out build scripts
+      - name: Check out release source
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Select and validate RDKit version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#rdkit-v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version_underscore=${version//./_}" >> "$GITHUB_OUTPUT"
+
+      - name: Install RDKit build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -45,54 +58,123 @@ jobs:
             pkg-config \
             zlib1g-dev
 
-      - name: Select version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            version='${{ inputs.version }}'
-          else
-            version="${GITHUB_REF_NAME#v}"
-          fi
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Build RDKit artifact
+      - name: Build RDKit prebuild archive
         run: |
           set -euo pipefail
           chmod +x ./build.sh
           ./build.sh "${{ steps.version.outputs.version }}"
 
-      - name: Verify artifact contents
+      - name: Verify archive and checksum
+        shell: bash
         run: |
           set -euo pipefail
           version='${{ steps.version.outputs.version }}'
-          asset="dist/rdkit_${version//./_}_ubuntu_22_04_amd64.tar.gz"
+          version_underscore='${{ steps.version.outputs.version_underscore }}'
+          asset="dist/rdkit_${version_underscore}_ubuntu_22_04_amd64.tar.gz"
+          checksum="rdkit_${version_underscore}_sha256.txt"
           test -s "$asset"
           tar -tzf "$asset" > /tmp/rdkit-archive-contents.txt
-          grep -q '/Code/RDGeneral/RDConfig.h' /tmp/rdkit-archive-contents.txt
+          grep -q '/Code/RDGeneral/RDConfig.h$' /tmp/rdkit-archive-contents.txt
           grep -q '/build/lib/libRDKitMolDraw2D.so$' /tmp/rdkit-archive-contents.txt
           grep -q '/build/lib/libboost_serialization.so.1.81.0$' /tmp/rdkit-archive-contents.txt
-          (cd dist && sha256sum --check "rdkit_${version//./_}_sha256.txt")
+          (cd dist && sha256sum --check "$checksum")
 
-      - name: Publish GitHub Release
+      - name: Prepare OCI build context from the verified archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_underscore='${{ steps.version.outputs.version_underscore }}'
+          asset="dist/rdkit_${version_underscore}_ubuntu_22_04_amd64.tar.gz"
+          rm -rf oci-context
+          mkdir -p oci-context/opt/rdkit
+          tar -xzf "$asset" -C oci-context/opt/rdkit --strip-components=1
+          test -f oci-context/opt/rdkit/Code/RDGeneral/RDConfig.h
+          test -f oci-context/opt/rdkit/build/lib/libRDKitMolDraw2D.so
+          cp Dockerfile.rdkit oci-context/Dockerfile
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract RDKit OCI metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.RDKit_IMAGE }}
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=RDKit prebuilt for chemistry
+            org.opencontainers.image.description=C++ RDKit shared libraries and headers used by the chemistry service
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+
+      - name: Build and push RDKit OCI image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./oci-context
+          file: ./oci-context/Dockerfile
+          push: true
+          build-args: |
+            RDKit_VERSION=${{ steps.version.outputs.version }}
+            BOOST_VERSION=${{ env.BOOST_VERSION }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=rdkit-oci
+          cache-to: type=gha,mode=max,scope=rdkit-oci
+          provenance: true
+          sbom: true
+
+      - name: Record the published OCI digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_underscore='${{ steps.version.outputs.version_underscore }}'
+          {
+            printf 'Image: %s:%s\n' "$RDKit_IMAGE" '${{ steps.version.outputs.version }}'
+            printf 'Digest: %s\n' '${{ steps.push.outputs.digest }}'
+          } > "dist/rdkit_${version_underscore}_oci.txt"
+
+      - name: Create or resume draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version='${{ steps.version.outputs.version }}'
-          asset="dist/rdkit_${version//./_}_ubuntu_22_04_amd64.tar.gz"
-          release_tag="v${version}"
-          manifest="dist/rdkit_${version//./_}_manifest.txt"
-          checksum="dist/rdkit_${version//./_}_sha256.txt"
+          release_tag="${GITHUB_REF_NAME}"
+          asset="dist/rdkit_${{ steps.version.outputs.version_underscore }}_ubuntu_22_04_amd64.tar.gz"
+          manifest="dist/rdkit_${{ steps.version.outputs.version_underscore }}_manifest.txt"
+          checksum="dist/rdkit_${{ steps.version.outputs.version_underscore }}_sha256.txt"
+          oci="dist/rdkit_${{ steps.version.outputs.version_underscore }}_oci.txt"
+          if gh release view "$release_tag" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
+            echo "Release $release_tag is already published; refusing to replace immutable assets." >&2
+            exit 1
+          fi
           if gh release view "$release_tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "$release_tag" "$asset" "$manifest" "$checksum" \
+            gh release upload "$release_tag" "$asset" "$manifest" "$checksum" "$oci" \
               --repo "${GITHUB_REPOSITORY}" --clobber
           else
             gh release create "$release_tag" \
-              "$asset" "$manifest" "$checksum" \
+              "$asset" "$manifest" "$checksum" "$oci" \
               --repo "${GITHUB_REPOSITORY}" \
-              --title "RDKit ${version} prebuilt for Ubuntu 22.04" \
-              --notes "Self-built from upstream RDKit Release_${version//./_}. This archive contains C++ shared libraries, headers, and Boost runtime libraries required by chemistry; Python wrappers and C++ tests are disabled."
+              --draft \
+              --title "RDKit ${version} prebuild for Ubuntu 22.04" \
+              --notes "Self-built from upstream RDKit Release_${{ steps.version.outputs.version_underscore }}. The archive and the public GHCR image were generated from the same verified build. It contains C++ shared libraries, headers, and Boost runtime libraries required by chemistry; Python wrappers and C++ tests are disabled. OCI image: ${RDKit_IMAGE}:${version}."
           fi
+
+      - name: Publish the complete GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --draft=false

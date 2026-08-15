@@ -1,74 +1,74 @@
-name: Build and Push Docker Image
+name: Build and push chemistry image
 
 on:
   push:
     branches: ["main"]
-    # A build will only be triggered when files in the following list change
     paths:
-      # Rust/C++ source code
       - "src/**"
-      # C++ header files
       - "include/**"
-      # Dependency changes
       - "Cargo.toml"
       - "Cargo.lock"
-      # Build script
       - "build.rs"
-      # Image definition
-      - "Dockerfile"
-        # Startup script
-      - "run.sh"
-      # Changes to itself
+      - "Dockerfile.backend"
+      - ".dockerignore"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: write
+  attestations: write
+  id-token: write
+
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: ghcr.io/fuyeor/chemistry
+
+concurrency:
+  group: chemistry-main
+  cancel-in-progress: true
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
 
-    permissions:
-      contents: read
-      packages: write
-
     steps:
-      - name: Checkout repository
+      - name: Check out source
         uses: actions/checkout@v4
 
-      # Configure Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Log in to GitHub Container Registry
-      - name: Log in to the Container registry
+      - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Extract metadata (used to generate tags and labels)
-      - name: Extract metadata (tags, labels) for Docker
+      - name: Extract image metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest
             type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=chemistry
+            org.opencontainers.image.description=RDKit-powered chemical structure rendering service
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
 
-      # Build and push
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v5
+      - name: Build and push chemistry image
+        id: push
+        uses: docker/build-push-action@v6
         with:
           context: .
-          # Push if it's the main branch or a tag.
-          push: ${{ github.event_name != 'pull_request' }}
+          file: ./Dockerfile.backend
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # Use GitHub Actions caching to speed up the next build
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=chemistry-backend
+          cache-to: type=gha,mode=max,scope=chemistry-backend
+          provenance: true
+          sbom: true

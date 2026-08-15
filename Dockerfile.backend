@@ -1,72 +1,56 @@
-# ==========================================
-# Stage 1: The Builder - Ubuntu based (Matched to RDKit)
-# ==========================================
+# syntax=docker/dockerfile:1
 
-# Ensure system library versions and RDKit are perfectly matched using Ubuntu 22.04
+# RDKit is published separately by the rdkit-vX.Y.Z workflow.
+# The digest is updated in a normal main-branch change after a new RDKit release
+# has passed its artifact and OCI smoke tests.
+ARG RDKIT_IMAGE=ghcr.io/Fuyeor/chemistry-rdkit:2026.03.5
+FROM ${RDKIT_IMAGE} AS rdkit
+
 FROM ubuntu:22.04 AS builder
 
-# Avoid interactive prompts during apt installation
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install build tools, Rust dependencies, and Boost 1.74
-RUN apt-get update && apt-get install -y \
-    curl \
-    wget \
-    tar \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
-    pkg-config \
+    ca-certificates \
+    curl \
+    libboost-dev \
     libssl-dev \
-    libboost-all-dev \
+    pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-# Manually install Rust
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-# Add cargo to PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --profile minimal \
+    && rm /tmp/rustup-init.sh
 ENV PATH="/root/.cargo/bin:${PATH}"
 
-# Download and extract RDKit
-WORKDIR /opt
-ARG RDKIT_URL="https://github.com/Fuyeor/chemistry/releases/download/v2024.09.1/rdkit_2024_09_1_ubuntu_22_04_amd64.tar.gz"
-RUN wget -q -O rdkit.tar.gz ${RDKIT_URL} && \
-    mkdir rdkit && \
-    tar -xzf rdkit.tar.gz -C rdkit --strip-components=1 && \
-    rm rdkit.tar.gz
-
-# Set environment variables
+COPY --from=rdkit /opt/rdkit /opt/rdkit
 ENV RDKIT_DIR=/opt/rdkit
 ENV LD_LIBRARY_PATH=/opt/rdkit/build/lib
 
-# Compile the project
 WORKDIR /app
 COPY . .
 RUN cargo build --release
 
-# ==========================================
-# Stage 2: The Runtime
-# ==========================================
+FROM ubuntu:22.04 AS runtime
 
-FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
 
-# Install the required Boost libraries for runtime
-RUN apt-get update && apt-get install -y \
-    libboost-serialization1.74.0 \
-    libboost-iostreams1.74.0 \
-    libboost-system1.74.0 \
-    libboost-regex1.74.0 \
-    libfreetype6 \
-    libpixman-1-0 \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    libbz2-1.0 \
+    libfreetype6 \
+    liblzma5 \
+    libpixman-1-0 \
+    libzstd1 \
+    zlib1g \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the RDKit library
-COPY --from=builder /opt/rdkit/build/lib/*.so* /usr/local/lib/
+COPY --from=rdkit /opt/rdkit /opt/rdkit
+COPY --from=builder /app/target/release/chemistry /usr/local/bin/chemistry
 
-# Copy the compiled program
-COPY --from=builder /app/target/release/chemistry /usr/local/bin/
+ENV RDKIT_DIR=/opt/rdkit
+ENV LD_LIBRARY_PATH=/opt/rdkit/build/lib
 
-# Set the dynamic link path
-ENV LD_LIBRARY_PATH=/usr/local/lib
-
-# Start app
 EXPOSE 30001
 CMD ["chemistry"]
