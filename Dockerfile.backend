@@ -3,7 +3,7 @@
 # RDKit is published separately by the rdkit-vX.Y.Z workflow.
 # The digest is updated in a normal main-branch change after a new RDKit release
 # has passed its artifact and OCI smoke tests.
-ARG RDKIT_IMAGE=ghcr.io/fuyeor/chemistry-rdkit:2026.03.5
+ARG RDKIT_IMAGE=ghcr.io/fuyeor/chemistry-rdkit:2026.03.5@sha256:c92c773bb9f13d78857a095a8691c5d79523015f4c53e67b617ae8c8c57b3d3a
 FROM ${RDKIT_IMAGE} AS rdkit
 
 FROM ubuntu:22.04 AS builder
