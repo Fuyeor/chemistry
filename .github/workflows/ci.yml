@@ -19,7 +19,7 @@ on:
         # Startup script
       - "run.sh"
       # Changes to itself
-      - ".github/workflows/docker.yml"
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 env:

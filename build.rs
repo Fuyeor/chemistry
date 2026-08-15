@@ -21,7 +21,8 @@ fn main() {
         .include(format!("{}/Code", rdkit_dir))
         // Local src directory
         .include(format!("{}/src", manifest_dir))
-        .flag_if_supported("-std=c++17")
+        // RDKit 2025.03 and newer require C++20; C++20 remains compatible with the older artifact.
+        .flag_if_supported("-std=c++20")
         .compile("rdkit_bridge");
 
     println!("cargo:rustc-link-search=native={}/build/lib", rdkit_dir);
